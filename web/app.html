@@ -1,0 +1,51 @@
+<!doctype html>
+<html lang="id">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src blob: data:; connect-src https://znvpmfridqgygppncxxb.supabase.co; media-src blob: mediastream:">
+<style>
+*{box-sizing:border-box}
+html,body{margin:0;height:100%;background:#09090F;color:#F5F4FA;font:15px system-ui,sans-serif}
+#app{height:100%;display:flex;flex-direction:column;background:radial-gradient(circle at 85% 0,rgba(125,92,255,.3),transparent 45%)}
+header{display:flex;align-items:center;gap:10px;padding:18px 16px 10px}
+h1{margin:0;font-size:26px;flex:1}
+main{flex:1;overflow-y:auto;padding:4px 16px 16px;display:flex;flex-direction:column;gap:10px}
+main>*{flex-shrink:0}
+button,input,label.btn{font:inherit;color:inherit}
+button,label.btn{min-height:44px;padding:0 16px;border:0;border-radius:16px;background:rgba(255,255,255,.09);font-weight:700;display:flex;align-items:center;justify-content:center}
+.primary{background:linear-gradient(135deg,#B69CFF,#7DE2FF)!important;color:#0B0B14!important}
+.on{background:#F5F4FA!important;color:#0B0B14!important}
+input[type=text],input[type=email],input[type=password]{width:100%;min-height:50px;padding:0 16px;border-radius:18px;border:1px solid rgba(255,255,255,.15);background:rgba(255,255,255,.06);outline:none}
+input[type=file]{display:none}
+nav{display:grid;grid-template-columns:repeat(2,1fr);margin:0 12px 12px;padding:5px;border-radius:24px;background:rgba(255,255,255,.06)}
+nav button{background:none;padding:0;font-size:12px;color:#A7A4BD}
+nav button.sel{background:rgba(255,255,255,.12);color:#F5F4FA}
+.row{display:flex;gap:8px;align-items:center}
+.item{display:flex;gap:12px;align-items:center;padding:12px;border-radius:20px;background:rgba(255,255,255,.05);text-align:left;width:100%}
+.av{width:48px;height:48px;border-radius:50%;background:#2B2350;display:flex;align-items:center;justify-content:center;font-weight:800;flex-shrink:0}
+.grow{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.muted{color:#A7A4BD;font-size:13px;font-weight:400}
+.msg{-webkit-user-select:none;user-select:none;-webkit-touch-callout:none;align-self:flex-end;max-width:82%;padding:10px 12px;border-radius:20px 6px 20px 20px;background:linear-gradient(135deg,#B69CFF,#7DE2FF);color:#0B0B14;overflow-wrap:anywhere}
+.msg.in{align-self:flex-start;border-radius:6px 20px 20px 20px;background:#24222F;color:#F5F4FA}
+button:disabled{opacity:.5}
+.msg img,.msg video{display:block;max-width:100%;border-radius:14px}
+.msg audio{width:220px;max-width:100%}
+.meta{display:flex;gap:8px;justify-content:flex-end;align-items:center;font-size:11px;margin-top:4px}
+#composer{display:flex;gap:6px;padding:8px 10px 12px}
+#composer input{flex:1;min-width:0}
+#composer button,#composer label{padding:0 14px;min-height:50px}
+.sheet{position:fixed;inset:0;background:rgba(0,0,0,.65);display:flex;align-items:flex-end}
+.sheet>div{width:100%;background:#15141F;border-radius:28px 28px 0 0;padding:20px;display:flex;flex-direction:column;gap:10px}
+.qr{align-self:center;padding:14px;border-radius:24px;background:#fff}
+.qr img{display:block;width:220px;height:220px;image-rendering:pixelated}
+video#cam{width:100%;border-radius:28px;background:#000;aspect-ratio:1;object-fit:cover}
+.center{display:flex;flex-direction:column;justify-content:center;gap:14px;min-height:100%}
+</style>
+</head>
+<body>
+<div id="app"></div>
+<script>/*LIBS*/</script>
+<script>/*APP*/</script>
+</body>
+</html>
