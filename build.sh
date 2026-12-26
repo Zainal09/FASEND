@@ -11,7 +11,7 @@ python3 build_web.py build/assets
 javac -Xlint:-options --release 8 -classpath "$JAR" -d build/classes src/com/zeesend/app/*.java
 dalvik-exchange --dex --min-sdk-version=26 --output=build/classes.dex build/classes
 aapt package -f -M AndroidManifest.xml -S res -A build/assets -I "$JAR" -0 arsc \
-  --min-sdk-version 26 --target-sdk-version 34 --version-code "${VERSION_CODE:-2}" --version-name "0.2.${VERSION_CODE:-2}" -F build/unsigned.apk
+  --min-sdk-version 26 --target-sdk-version 34 --version-code "${VERSION_CODE:-3}" --version-name "0.3.${VERSION_CODE:-3}" -F build/unsigned.apk
 (cd build && aapt add unsigned.apk classes.dex >/dev/null)
 zipalign -f -p 4 build/unsigned.apk build/aligned.apk
 [ -f test.keystore ] || { echo "test.keystore tidak ada"; exit 1; }

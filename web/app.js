@@ -3,7 +3,8 @@ var API = 'https://znvpmfridqgygppncxxb.supabase.co';
 var APIKEY = 'sb_publishable_WPOSKWkbLsi8-Gsrkb1BNQ_t9B3e4as';
 var KEY = 'zeesend-online', MAX = 50 * 1024 * 1024;
 var S = JSON.parse(localStorage.getItem(KEY) || 'null');
-var CREDIT = 'By Zennskyy | Claude';
+var CREDIT = 'By Zennskyy | Claude', VERSION = 'v0.3';
+var older = {cursor: {}, done: {}, busy: false}, hasMore = false;
 var view = {name: 'chats'}, rec = null, cam = null, urls = [], renderNo = 0;
 var app = document.getElementById('app');
 var data = {friends: [], messages: []}, lastSync = '', syncing = null, refreshing = null, offline = false, updateChat = null;
@@ -48,6 +49,10 @@ function api(method, path, body, headers) {
 function errorText(e) {
   var t = e.message || '';
   if (/Failed to fetch/i.test(t)) return 'Tidak ada sambungan internet.';
+  if (/row-level security.*friendships/i.test(t)) return 'Permintaan tidak bisa dikirim.';
+  if (/token has expired|otp/i.test(t)) return 'Kode salah atau sudah kedaluwarsa.';
+  if (/rate limit|security purposes/i.test(t)) return 'Terlalu sering. Coba lagi nanti.';
+  if (/different from the old/i.test(t)) return 'Kata sandi baru harus berbeda dari yang lama.';
   if (/Invalid login/i.test(t)) return 'Email atau kata sandi salah.';
   if (/already registered/i.test(t)) return 'Email sudah terdaftar. Silakan masuk.';
   if (/at least 6|weak/i.test(t)) return 'Kata sandi minimal 6 karakter.';
@@ -74,6 +79,7 @@ function signIn(email, password, name) {
 function logout() {
   localStorage.removeItem(KEY); S = null;
   data = {friends: [], messages: []}; lastSync = '';
+  older = {cursor: {}, done: {}, busy: false}; hasMore = false;
   indexedDB.deleteDatabase(KEY);
   view = {name: 'chats'}; closeSheet(); stopCam(); stopRec(false); render();
 }
@@ -105,7 +111,12 @@ function sync(full) {
       return {id: other, name: p.name || 'Pengguna', status: p.status || '', accepted: f.accepted, incoming: f.addressee === me};
     }).sort(function (a, b) { return a.id < b.id ? -1 : 1; });
     var got = res[2].map(toMsg), seen = {};
-    var all = full ? got : got.concat(data.messages);
+    var all = got.concat(data.messages);
+    if (full) {
+      hasMore = res[2].length === 500;
+      var edge = hasMore ? got[got.length - 1].at : -Infinity;
+      all = got.concat(data.messages.filter(function (m) { return m.at < edge; }));
+    }
     data.messages = all.filter(function (m) {
       if (seen[m.id] || S.hidden.indexOf(m.id) >= 0) return false;
       return (seen[m.id] = true);
@@ -149,6 +160,25 @@ function topicsOf(id) {
 }
 function openChat(id) { go('chat', {id: id, topic: (msgs(id).slice(-1)[0] || {}).topic || 'Umum'}); sync(true); }
 
+// ---- pesan lama, 100 per halaman ----
+function canLoadOlder(id) { return hasMore && !older.done[id]; }
+function loadOlder(id) {
+  if (older.busy || !canLoadOlder(id)) return Promise.resolve();
+  var state = older, first = msgs(id)[0];
+  var before = state.cursor[id] || (first ? first.raw : new Date().toISOString());
+  state.busy = true;
+  return api('GET', '/rest/v1/messages?select=*&or=(sender.eq.' + id + ',recipient.eq.' + id + ')&created_at=lt.' +
+    encodeURIComponent(before) + '&order=created_at.desc&limit=100').then(function (rows) {
+    if (state !== older) return;
+    if (rows.length < 100) state.done[id] = true;
+    if (rows.length) state.cursor[id] = rows[rows.length - 1].created_at;
+    var seen = {};
+    data.messages.forEach(function (m) { seen[m.id] = true; });
+    rows.map(toMsg).forEach(function (m) { if (!seen[m.id] && S.hidden.indexOf(m.id) < 0) data.messages.push(m); });
+    data.messages.sort(function (a, b) { return a.at - b.at || (a.id < b.id ? -1 : 1); });
+  }).finally(function () { state.busy = false; });
+}
+
 // ---- penyimpanan file (IndexedDB) ----
 function db(mode, fn) {
   return new Promise(function (ok, fail) {
@@ -171,7 +201,8 @@ function go(name, extra) {
 }
 window.goBack = function () {
   if (document.querySelector('.sheet')) { stopRec(false); closeSheet(); return true; }
-  if (view.name !== 'chats' && S) { go(view.name === 'rak' || view.name === 'nanti' ? 'profil' : 'chats'); return true; }
+  if (!S && resetting) { resetting = false; welcome(true); return true; }
+  if (view.name !== 'chats' && S) { go(['rak', 'nanti', 'blokir'].indexOf(view.name) >= 0 ? 'profil' : 'chats'); return true; }
   return false;
 };
 function header(title, left, right) { return el('header', {}, [left || null, el('h1', {}, title), right || null]); }
@@ -195,6 +226,53 @@ function render() {
   screens[view.name]();
 }
 
+var resetting = false;
+// Kode dikirim Supabase ke email; pesan di layar sama untuk email terdaftar maupun tidak
+function forgot(address) {
+  resetting = true;
+  app.textContent = '';
+  var email = el('input', {type: 'email', placeholder: 'Email', autocapitalize: 'off', 'aria-label': 'Email'});
+  var code = el('input', {type: 'text', inputmode: 'numeric', placeholder: 'Kode dari email', maxlength: '10', 'aria-label': 'Kode'});
+  var pass = el('input', {type: 'password', placeholder: 'Kata sandi baru (min. 6 karakter)', 'aria-label': 'Kata sandi baru'});
+  var note = el('div', {class: 'muted', style: 'text-align:center'});
+  var token = null;
+  email.value = address;
+  var post = function (method, path, body, headers) {
+    return call(method, path, body, headers).then(function (r) { return r.ok ? r.json().catch(function () { return {}; }) : fail(r); });
+  };
+  var run = function (button, work) {
+    button.disabled = true; note.textContent = 'Menghubungkan...';
+    work().catch(function (e) { note.textContent = errorText(e); }).finally(function () { button.disabled = false; });
+  };
+  var send = btn('Kirim kode', function () {
+    if (!email.value.trim()) { note.textContent = 'Isi email dulu.'; return; }
+    token = null;
+    run(send, function () {
+      return post('POST', '/auth/v1/recover', {email: email.value.trim()}).then(function () {
+        note.textContent = 'Jika email terdaftar, kode sudah dikirim. Cek juga folder spam.';
+      });
+    });
+  });
+  var change = btn('Ganti kata sandi', function () {
+    if ((!token && !code.value.trim()) || pass.value.length < 6) { note.textContent = 'Isi kode dan kata sandi minimal 6 karakter.'; return; }
+    run(change, function () {
+      // kode hanya sekali pakai, jadi sesinya disimpan untuk percobaan ulang
+      var session = token ? Promise.resolve() : post('POST', '/auth/v1/verify', {type: 'recovery', email: email.value.trim(), token: code.value.trim()})
+        .then(function (j) { token = j.access_token; });
+      return session.then(function () {
+        return post('PUT', '/auth/v1/user', {password: pass.value}, {Authorization: 'Bearer ' + token});
+      }).then(function () {
+        resetting = false; welcome(true); toast('Kata sandi diganti. Silakan masuk.');
+      });
+    });
+  }, 'primary');
+  app.appendChild(el('main', {}, el('div', {class: 'center'}, [
+    el('h1', {style: 'text-align:center;flex:none'}, 'Lupa kata sandi'),
+    email, send, code, pass, note, change,
+    btn('Kembali', function () { resetting = false; welcome(true); })
+  ])));
+}
+
 function welcome(login) {
   app.textContent = '';
   var name = el('input', {type: 'text', placeholder: 'Nama panggilanmu', maxlength: '40', 'aria-label': 'Nama'});
@@ -213,6 +291,7 @@ function welcome(login) {
     el('div', {class: 'muted', style: 'text-align:center'}, CREDIT),
     el('div', {class: 'muted', style: 'text-align:center'}, 'Gratis. Tanpa nomor HP. Berteman lewat QR.'),
     login ? null : name, email, pass, error, submit,
+    login ? btn('Lupa kata sandi?', function () { forgot(email.value.trim()); }) : null,
     btn(login ? 'Belum punya akun? Daftar' : 'Sudah punya akun? Masuk', function () { welcome(!login); })
   ])));
 }
@@ -222,7 +301,7 @@ function chatItem(c) {
   var last = msgs(c.id).slice(-1)[0];
   return el('button', {type: 'button', class: 'item', onclick: function () { openChat(c.id); }}, [
     el('span', {class: 'av'}, initials(c.name)),
-    el('span', {class: 'grow'}, [c.name, el('br'), el('span', {class: 'muted'}, last ? preview(last) : 'Belum ada pesan')]),
+    el('span', {class: 'grow'}, [c.name, el('span', {class: 'muted'}, c.status ? ' · ' + c.status : ''), el('br'), el('span', {class: 'muted'}, last ? preview(last) : 'Belum ada pesan')]),
     el('span', {class: 'muted'}, last ? time(last.at) : '')
   ]);
 }
@@ -239,6 +318,24 @@ function requestItem(c) {
     })
   ]);
 }
+function refreshFriends() { closeSheet(); go('chats'); return sync(true); }
+function friendMenu(c) {
+  sheet([
+    btn('Hapus teman', function () {
+      confirmSheet('Hapus ' + c.name + ' dari teman? Riwayat chat disembunyikan dan muncul lagi jika berteman kembali.', 'Hapus teman', function () {
+        api('DELETE', '/rest/v1/friendships?' + match(c.id)).then(refreshFriends).catch(oops);
+      });
+    }),
+    btn('Blokir', function () {
+      confirmSheet('Blokir ' + c.name + '? Dia tidak bisa mengirim pesan atau permintaan teman.', 'Blokir', function () {
+        api('POST', '/rest/v1/blocks', {blocked: c.id, name: c.name.slice(0, 40)}).then(refreshFriends).catch(oops);
+      });
+    }),
+    btn('Tutup', closeSheet)
+  ]);
+}
+function confirmSheet(text, yes, fn) { sheet([el('div', {}, text), btn(yes, fn, 'primary'), btn('Batal', closeSheet)]); }
+function unblock(id) { return api('DELETE', '/rest/v1/blocks?blocked=eq.' + id); }
 function status() { return offline ? el('div', {class: 'muted', style: 'text-align:center;color:#FF8FB1'}, 'Tidak tersambung. Mencoba lagi...') : null; }
 
 var screens = {
@@ -257,12 +354,29 @@ var screens = {
     var c = contact(view.id);
     if (!c || !c.accepted) { view = {name: 'chats'}; return render(); }
     var mine = renderNo, nodes = {};
-    app.appendChild(header(c.name, btn('←', function () { go('chats'); })));
+    var title = el('span'), sub = el('div', {class: 'muted'});
+    app.appendChild(header([title, sub], btn('←', function () { go('chats'); }), btn('⋮', function () { friendMenu(c); })));
     var topics = el('div', {class: 'row', style: 'overflow-x:auto;padding:0 16px 8px;flex-shrink:0'});
     var list = el('main');
+    var more = btn('Muat pesan lama', function () { fetchOlder(); });
+    var fetchOlder = function () {
+      if (older.busy || !canLoadOlder(c.id)) return;
+      more.textContent = 'Memuat...';
+      var height = list.scrollHeight, top = list.scrollTop;
+      loadOlder(c.id).then(function () {
+        if (mine !== renderNo) return;
+        updateChat();
+        list.scrollTop = top + list.scrollHeight - height;
+      }).catch(oops).finally(function () { more.textContent = 'Muat pesan lama'; });
+    };
+    list.appendChild(more);
+    list.onscroll = function () { if (list.scrollTop < 40) fetchOlder(); };
     app.appendChild(topics); app.appendChild(list);
     updateChat = function () {
-      if (!contact(view.id)) return go('chats');
+      var now = contact(view.id);
+      if (!now || !now.accepted) return go('chats');
+      title.textContent = now.name; sub.textContent = now.status;
+      more.hidden = !canLoadOlder(c.id);
       topics.textContent = '';
       topicsOf(c.id).forEach(function (t) {
         topics.appendChild(btn(t, function () { go('chat', {id: c.id, topic: t}); }, t === view.topic ? 'on' : ''));
@@ -270,9 +384,13 @@ var screens = {
       topics.appendChild(btn('+ Topik', function () { newTopic(c); }));
       var bottom = list.scrollHeight - list.scrollTop - list.clientHeight < 80;
       var shown = msgs(c.id).filter(function (m) { return m.topic === view.topic; }), keep = {};
-      shown.forEach(function (m) {
+      var next = more.nextSibling;
+      shown.forEach(function (m, i) {
         keep[m.id] = true;
-        if (!nodes[m.id]) { nodes[m.id] = bubble(m, mine); list.appendChild(nodes[m.id]); if (m.mine) bottom = true; }
+        if (!nodes[m.id]) {
+          nodes[m.id] = bubble(m, mine); list.insertBefore(nodes[m.id], next);
+          if (m.mine && i === shown.length - 1) bottom = true;
+        } else next = nodes[m.id].nextSibling;
       });
       Object.keys(nodes).forEach(function (id) { if (!keep[id]) { nodes[id].remove(); delete nodes[id]; } });
       if (bottom) list.scrollTop = list.scrollHeight;
@@ -347,10 +465,27 @@ var screens = {
       })),
       btn('Rak (foto, video, file)', function () { go('rak'); }),
       btn('Nanti (pesan disimpan)', function () { go('nanti'); }),
+      btn('Daftar blokir', function () { go('blokir'); }),
       btn('Keluar', function () { sheet([el('div', {}, 'Keluar dari akun ini?'), btn('Keluar', logout, 'primary'), btn('Batal', closeSheet)]); }),
-      el('div', {class: 'muted', style: 'text-align:center'}, 'FASEND · ' + CREDIT)
+      el('div', {class: 'muted', style: 'text-align:center'}, 'FASEND ' + VERSION + ' · ' + CREDIT)
     ]));
     app.appendChild(nav());
+  },
+
+  blokir: function () {
+    var mine = renderNo;
+    app.appendChild(header('Diblokir', btn('←', function () { go('profil'); })));
+    var main = el('main', {}, el('div', {class: 'muted'}, 'Memuat...'));
+    app.appendChild(main);
+    api('GET', '/rest/v1/blocks?select=*&order=created_at.desc').then(function (rows) {
+      if (mine !== renderNo) return;
+      main.textContent = '';
+      rows.forEach(function (b) {
+        main.appendChild(el('div', {class: 'item'}, [el('span', {class: 'grow'}, b.name),
+          btn('Buka blokir', function () { unblock(b.blocked).then(function () { go('blokir'); }).catch(oops); })]));
+      });
+      if (!rows.length) main.appendChild(el('div', {class: 'muted'}, 'Tidak ada yang diblokir.'));
+    }).catch(function (e) { if (mine === renderNo) main.textContent = errorText(e); });
   },
 
   scan: function () {
@@ -541,9 +676,18 @@ function addFriend(text) {
     if (c && c.incoming) return api('PATCH', '/rest/v1/friendships?' + match(id), {accepted: true})
       .then(function () { return sync(true); }).then(function () { openChat(id); });
     if (c) return toast('Permintaan sudah dikirim. Tunggu temanmu menerima.');
-    return api('POST', '/rest/v1/friendships', {requester: S.me.id, addressee: id})
-      .then(function () { return sync(true); })
-      .then(function () { toast('Permintaan terkirim. Temanmu harus menekan Terima.'); });
+    var request = function () {
+      return api('POST', '/rest/v1/friendships', {requester: S.me.id, addressee: id})
+        .then(function () { return sync(true); })
+        .then(function () { toast('Permintaan terkirim. Temanmu harus menekan Terima.'); });
+    };
+    // gagal membaca daftar blokir (SQL v0.3 belum dijalankan) tidak menghalangi permintaan
+    return api('GET', '/rest/v1/blocks?select=blocked&blocked=eq.' + id).catch(function () { return []; }).then(function (rows) {
+      if (!rows.length) return request();
+      confirmSheet('Kamu memblokir orang ini. Buka blokir dan kirim permintaan?', 'Buka blokir', function () {
+        closeSheet(); unblock(id).then(request).catch(oops);
+      });
+    });
   }).catch(oops);
 }
 

@@ -1,0 +1,28 @@
+name: Build APK
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+jobs:
+  apk:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Pasang alat Android
+        run: sudo apt-get update && sudo apt-get install -y aapt apksigner zipalign dalvik-exchange android-sdk-platform-23
+      - name: Siapkan keystore
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+        run: |
+          if [ -n "$KEYSTORE_BASE64" ]; then
+            echo "$KEYSTORE_BASE64" | base64 -d > test.keystore
+          else
+            echo "::warning::Secret KEYSTORE_BASE64 kosong. Pakai kunci sementara: APK ini tidak bisa menimpa instalasi lain."
+            keytool -genkeypair -keystore test.keystore -storepass zeesend-test -keypass zeesend-test -alias fasend -keyalg RSA -keysize 2048 -validity 10000 -dname CN=FASEND
+          fi
+      - name: Build
+        run: VERSION_CODE=$((GITHUB_RUN_NUMBER + 3)) bash build.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: FASEND-apk
+          path: build/FASEND.apk
