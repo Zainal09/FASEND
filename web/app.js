@@ -603,7 +603,13 @@ function bubble(m, mine) {
       btn('Tutup', closeSheet)
     ].filter(Boolean));
   };
-  return el('div', {class: m.mine ? 'msg' : 'msg in', oncontextmenu: menu}, [body, el('div', {class: 'meta'}, [star, time(m.at)])]);
+  var box = el('div', {class: m.mine ? 'msg' : 'msg in', oncontextmenu: menu}, [body, el('div', {class: 'meta'}, [star, time(m.at)])]);
+  if (/iP(hone|ad|od)/.test(navigator.userAgent)) { // Safari iOS tidak memicu contextmenu
+    var hold, stop = function () { clearTimeout(hold); };
+    box.addEventListener('touchstart', function (e) { hold = setTimeout(function () { menu(e); }, 500); }, {passive: true});
+    ['touchend', 'touchmove', 'touchcancel'].forEach(function (n) { box.addEventListener(n, stop); });
+  }
+  return box;
 }
 function copy(text) {
   var t = el('textarea'); t.value = text;

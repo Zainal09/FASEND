@@ -4,3 +4,4 @@ dist/
 *.keystore
 package.json
 package-lock.json
+KEYSTORE_BASE64*
