@@ -6,3 +6,4 @@ html = r('web/app.html').replace('/*LIBS*/', libs.replace('</script', '<\\/scrip
 out = sys.argv[1] if len(sys.argv) > 1 else 'dist'
 os.makedirs(out, exist_ok=True)
 open(os.path.join(out, 'index.html'), 'w', encoding='utf-8').write(html)
+open(os.path.join(out, 'sw.js'), 'w', encoding='utf-8').write(r('web/sw.js'))

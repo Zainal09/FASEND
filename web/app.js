@@ -3,10 +3,13 @@ var API = 'https://znvpmfridqgygppncxxb.supabase.co';
 var APIKEY = 'sb_publishable_WPOSKWkbLsi8-Gsrkb1BNQ_t9B3e4as';
 var KEY = 'zeesend-online', MAX = 50 * 1024 * 1024;
 var S = JSON.parse(localStorage.getItem(KEY) || 'null');
-var CREDIT = 'By Zennskyy | Claude', VERSION = 'v0.3';
+var CREDIT = 'By Zennskyy | Claude', VERSION = 'v0.5';
+var avatars = {}; // path foto profil -> janji URL
 var older = {cursor: {}, done: {}, busy: false}, hasMore = false;
 var view = {name: 'chats'}, rec = null, cam = null, urls = [], renderNo = 0;
 var app = document.getElementById('app');
+// unread: pesan masuk belum dibaca; read: id pesan yang sudah dibaca; ticks: false sebelum SQL v0.4 dijalankan
+var unread = [], read = {}, readSince = '1970-01-01T00:00:00Z', ticks = false, known = null, wanted = null;
 var data = {friends: [], messages: []}, lastSync = '', syncing = null, refreshing = null, offline = false, updateChat = null;
 
 function save() { localStorage.setItem(KEY, JSON.stringify(S)); }
@@ -70,7 +73,7 @@ function signIn(email, password, name) {
       me: {id: j.user.id, name: (j.user.user_metadata || {}).name || name || email.split('@')[0], status: 'Santai'}};
     save();
     return api('GET', '/rest/v1/profiles?select=*&id=eq.' + S.me.id).then(function (rows) {
-      if (rows.length) { S.me.name = rows[0].name; S.me.status = rows[0].status; save(); return; }
+      if (rows.length) { S.me.name = rows[0].name; S.me.status = rows[0].status; S.me.avatar = rows[0].avatar; save(); return; }
       S.me.name = S.me.name.slice(0, 40);
       return api('POST', '/rest/v1/profiles', {id: S.me.id, name: S.me.name});
     }).catch(function (e) { S = null; localStorage.removeItem(KEY); throw e; });
@@ -78,7 +81,9 @@ function signIn(email, password, name) {
 }
 function logout() {
   localStorage.removeItem(KEY); S = null;
-  data = {friends: [], messages: []}; lastSync = '';
+  data = {friends: [], messages: []}; lastSync = ''; avatars = {};
+  unread = []; read = {}; readSince = '1970-01-01T00:00:00Z'; ticks = false; known = null; wanted = null;
+  if (window.Native) Native.clear();
   older = {cursor: {}, done: {}, busy: false}; hasMore = false;
   indexedDB.deleteDatabase(KEY);
   view = {name: 'chats'}; closeSheet(); stopCam(); stopRec(false); render();
@@ -86,12 +91,13 @@ function logout() {
 
 // ---- sinkronisasi ----
 function toMsg(r) {
+  if (r.read_at) read[r.id] = true;
   var chat = r.sender === S.me.id ? r.recipient : r.sender;
   return {id: r.id, chat: chat, mine: r.sender === S.me.id, topic: r.topic, type: r.type, text: r.body,
-    blob: r.file_path, fileName: r.file_name, size: r.file_size, at: Date.parse(r.created_at), raw: r.created_at};
+    replyTo: r.reply_to, blob: r.file_path, fileName: r.file_name, size: r.file_size, at: Date.parse(r.created_at), raw: r.created_at};
 }
 function signature() {
-  return JSON.stringify([data.friends, data.messages.map(function (m) { return m.id; })]);
+  return JSON.stringify([data.friends, data.messages.map(function (m) { return m.id; }), unread.map(function (r) { return r.id; }), Object.keys(read).length, ticks]);
 }
 function sync(full) {
   if (!S) return Promise.resolve();
@@ -101,14 +107,27 @@ function sync(full) {
   syncing = Promise.all([
     api('GET', '/rest/v1/friendships?select=*'),
     api('GET', '/rest/v1/profiles?select=*'),
-    api('GET', '/rest/v1/messages?select=*&order=created_at.desc&limit=500' + since)
+    api('GET', '/rest/v1/messages?select=*&order=created_at.desc&limit=500' + since),
+    // kedua permintaan ini gagal bila SQL v0.4 belum dijalankan; chat tetap jalan
+    api('GET', '/rest/v1/messages?select=id,sender,topic,type,body,file_name&recipient=eq.' + me + '&read_at=is.null&order=created_at.desc&limit=1000').catch(function () { return null; }),
+    api('GET', '/rest/v1/messages?select=id,read_at&sender=eq.' + me + '&read_at=gt.' + encodeURIComponent(readSince) + '&order=read_at.desc&limit=1000').catch(function () { return null; })
   ]).then(function (res) {
     if (!S || S.me.id !== me) return;
+    ticks = !!(res[3] && res[4]);
+    if (ticks) {
+      res[4].forEach(function (r) { read[r.id] = true; });
+      if (res[4].length) readSince = new Date(Date.parse(res[4][0].read_at) - 15000).toISOString();
+    }
     var people = {};
     res[1].forEach(function (p) { people[p.id] = p; });
+    var own = people[me];
+    if (own && (own.name !== S.me.name || own.avatar !== S.me.avatar)) {
+      S.me.name = own.name; S.me.avatar = own.avatar; save();
+      if (view.name === 'profil' && !document.querySelector('.sheet')) render();
+    }
     data.friends = res[0].map(function (f) {
       var other = f.requester === me ? f.addressee : f.requester, p = people[other] || {};
-      return {id: other, name: p.name || 'Pengguna', status: p.status || '', accepted: f.accepted, incoming: f.addressee === me};
+      return {id: other, name: p.name || 'Pengguna', status: p.status || '', avatar: p.avatar, accepted: f.accepted, incoming: f.addressee === me};
     }).sort(function (a, b) { return a.id < b.id ? -1 : 1; });
     var got = res[2].map(toMsg), seen = {};
     var all = got.concat(data.messages);
@@ -122,8 +141,11 @@ function sync(full) {
       return (seen[m.id] = true);
     }).sort(function (a, b) { return a.at - b.at || (a.id < b.id ? -1 : 1); });
     if (data.messages.length) lastSync = data.messages[data.messages.length - 1].raw;
+    unread = (ticks ? res[3] : []).filter(function (r) { return S.hidden.indexOf(r.id) < 0; });
+    announce();
     var was = offline; offline = false;
     if (before !== signature() || was) refreshView();
+    if (wanted) openWanted();
   }).catch(function (e) {
     if (S && !offline) { offline = true; refreshView(); }
     console.warn(e.message);
@@ -135,8 +157,60 @@ function refreshView() {
   if (view.name === 'chat') { if (updateChat) updateChat(); return; }
   render();
 }
-setInterval(function () { if (!document.hidden) sync(); }, 4000);
-document.addEventListener('visibilitychange', function () { if (!document.hidden) sync(true); });
+setInterval(function () { if (!document.hidden || S && S.notify) sync(); }, 4000);
+document.addEventListener('visibilitychange', function () { if (document.hidden) return; if (updateChat) updateChat(); sync(true); });
+// ---- belum dibaca dan notifikasi ----
+function unreadFrom(id, topic) {
+  return unread.filter(function (r) { return r.sender === id && (!topic || r.topic === topic); });
+}
+function markRead(id, topic) {
+  if (document.hidden || !unreadFrom(id, topic).length) return;
+  unread = unread.filter(function (r) { return r.sender !== id || r.topic !== topic; });
+  if (window.Native) Native.cancel(id);
+  api('PATCH', '/rest/v1/messages?sender=eq.' + id + '&recipient=eq.' + S.me.id + '&topic=eq.' + encodeURIComponent(topic) + '&read_at=is.null',
+    {read_at: new Date().toISOString()}).catch(function (e) { console.warn(e.message); });
+}
+// pesan yang sudah ada saat aplikasi dibuka tidak dibunyikan lagi
+function announce() {
+  if (!ticks) return;
+  var fresh = known ? unread.filter(function (r) { return !known[r.id]; }) : [];
+  known = known || {};
+  unread.forEach(function (r) { known[r.id] = true; });
+  if (!S.notify || S.me.status === 'Tidur') return;
+  fresh.reverse().forEach(function (r) {
+    var c = contact(r.sender);
+    if (!c || !document.hidden && view.name === 'chat' && view.id === r.sender && view.topic === r.topic) return;
+    show(r.sender, r.topic, c.name, preview({type: r.type, text: r.body, fileName: r.file_name}));
+  });
+}
+function show(chat, topic, title, text) {
+  if (window.Native) return Native.notify(chat, topic, title, text);
+  if (!document.hidden || !navigator.serviceWorker) return;
+  navigator.serviceWorker.ready.then(function (w) {
+    w.showNotification(title, {body: text, tag: chat, renotify: true, data: {chat: chat, topic: topic}});
+  });
+}
+function enableNotify() {
+  if (S.notify) { S.notify = false; save(); return render(); }
+  var done = function (ok) {
+    if (!ok) return toast('Notifikasi tidak diizinkan atau tidak didukung di sini.');
+    S.notify = true; save(); render();
+  };
+  if (window.Native) { Native.ask(); return done(true); }
+  if (!window.Notification || !navigator.serviceWorker) return done(false);
+  Notification.requestPermission().then(function (p) { done(p === 'granted'); });
+}
+// dipanggil saat notifikasi diketuk (APK dan web)
+window.openFrom = function (chat, topic) { wanted = {chat: chat, topic: topic}; sync(true); };
+function openWanted() {
+  var w = wanted, c = contact(w.chat);
+  wanted = null;
+  if (c && c.accepted) go('chat', {id: w.chat, topic: w.topic});
+}
+if (!window.Native && navigator.serviceWorker) {
+  navigator.serviceWorker.register('sw.js').catch(function () {});
+  navigator.serviceWorker.addEventListener('message', function (e) { window.openFrom(e.data.chat, e.data.topic); });
+}
 function el(tag, attrs, kids) {
   var e = document.createElement(tag);
   for (var k in attrs || {}) {
@@ -202,7 +276,11 @@ function go(name, extra) {
 window.goBack = function () {
   if (document.querySelector('.sheet')) { stopRec(false); closeSheet(); return true; }
   if (!S && resetting) { resetting = false; welcome(true); return true; }
-  if (view.name !== 'chats' && S) { go(['rak', 'nanti', 'blokir'].indexOf(view.name) >= 0 ? 'profil' : 'chats'); return true; }
+  if (view.name !== 'chats' && S) {
+    if (view.name === 'cari') go('chat', {id: view.id, topic: view.topic});
+    else go(['rak', 'nanti', 'blokir'].indexOf(view.name) >= 0 ? 'profil' : 'chats');
+    return true;
+  }
   return false;
 };
 function header(title, left, right) { return el('header', {}, [left || null, el('h1', {}, title), right || null]); }
@@ -300,15 +378,16 @@ function preview(m) { return m.type === 'text' ? m.text : {image: 'Foto', video:
 function chatItem(c) {
   var last = msgs(c.id).slice(-1)[0];
   return el('button', {type: 'button', class: 'item', onclick: function () { openChat(c.id); }}, [
-    el('span', {class: 'av'}, initials(c.name)),
+    avatar(c),
     el('span', {class: 'grow'}, [c.name, el('span', {class: 'muted'}, c.status ? ' · ' + c.status : ''), el('br'), el('span', {class: 'muted'}, last ? preview(last) : 'Belum ada pesan')]),
-    el('span', {class: 'muted'}, last ? time(last.at) : '')
+    el('span', {class: 'muted'}, last ? time(last.at) : ''),
+    unreadFrom(c.id).length ? el('span', {class: 'badge'}, String(unreadFrom(c.id).length)) : null
   ]);
 }
 function match(id) { return 'or=(and(requester.eq.' + id + ',addressee.eq.' + S.me.id + '),and(requester.eq.' + S.me.id + ',addressee.eq.' + id + '))'; }
 function requestItem(c) {
   return el('div', {class: 'item'}, [
-    el('span', {class: 'av'}, initials(c.name)),
+    avatar(c),
     el('span', {class: 'grow'}, [c.name, el('br'), el('span', {class: 'muted'}, c.incoming ? 'Ingin berteman' : 'Menunggu persetujuan')]),
     c.incoming ? btn('Terima', function () {
       api('PATCH', '/rest/v1/friendships?' + match(c.id), {accepted: true}).then(function () { return sync(true); }).catch(oops);
@@ -355,7 +434,7 @@ var screens = {
     if (!c || !c.accepted) { view = {name: 'chats'}; return render(); }
     var mine = renderNo, nodes = {};
     var title = el('span'), sub = el('div', {class: 'muted'});
-    app.appendChild(header([title, sub], btn('←', function () { go('chats'); }), btn('⋮', function () { friendMenu(c); })));
+    app.appendChild(header([title, sub], btn('←', function () { go('chats'); }), el('div', {class: 'row'}, [btn('🔍', function () { go('cari', {id: c.id, topic: view.topic}); }), btn('⋮', function () { friendMenu(c); })])));
     var topics = el('div', {class: 'row', style: 'overflow-x:auto;padding:0 16px 8px;flex-shrink:0'});
     var list = el('main');
     var more = btn('Muat pesan lama', function () { fetchOlder(); });
@@ -379,7 +458,8 @@ var screens = {
       more.hidden = !canLoadOlder(c.id);
       topics.textContent = '';
       topicsOf(c.id).forEach(function (t) {
-        topics.appendChild(btn(t, function () { go('chat', {id: c.id, topic: t}); }, t === view.topic ? 'on' : ''));
+        var n = t === view.topic ? 0 : unreadFrom(c.id, t).length;
+        topics.appendChild(btn(n ? t + ' (' + n + ')' : t, function () { go('chat', {id: c.id, topic: t}); }, t === view.topic ? 'on' : ''));
       });
       topics.appendChild(btn('+ Topik', function () { newTopic(c); }));
       var bottom = list.scrollHeight - list.scrollTop - list.clientHeight < 80;
@@ -388,23 +468,30 @@ var screens = {
       shown.forEach(function (m, i) {
         keep[m.id] = true;
         if (!nodes[m.id]) {
-          nodes[m.id] = bubble(m, mine); list.insertBefore(nodes[m.id], next);
+          nodes[m.id] = bubble(m, mine); nodes[m.id].setAttribute('data-id', m.id); list.insertBefore(nodes[m.id], next);
           if (m.mine && i === shown.length - 1) bottom = true;
         } else next = nodes[m.id].nextSibling;
       });
       Object.keys(nodes).forEach(function (id) { if (!keep[id]) { nodes[id].remove(); delete nodes[id]; } });
+      shown.forEach(function (m) {
+        if (m.mine) nodes[m.id].tick.textContent = !ticks ? '' : read[m.id] ? '✓✓ Dibaca' : '✓';
+      });
       if (bottom) list.scrollTop = list.scrollHeight;
+      markRead(c.id, view.topic);
     };
     var input = el('input', {type: 'text', placeholder: 'Tulis pesan...', maxlength: '4000', 'aria-label': 'Tulis pesan'});
     var send = function () {
       var t = input.value.trim();
       if (!t) return;
       input.value = '';
-      post({recipient: c.id, topic: view.topic, type: 'text', body: t}).catch(function (e) { input.value = t; oops(e); });
+      var reply = takeReply();
+      post(withReply({recipient: c.id, topic: view.topic, type: 'text', body: t}, reply))
+        .catch(function (e) { input.value = t; setReply(reply); oops(e); });
     };
     input.onkeydown = function (e) { if (e.key === 'Enter') send(); };
     var file = el('input', {type: 'file', onchange: function () { sendFile(file.files[0]); }});
     var pick = function (accept) { closeSheet(); file.accept = accept; file.value = ''; file.click(); };
+    app.appendChild(el('div', {id: 'reply', hidden: ''}));
     app.appendChild(el('div', {id: 'composer'}, [
       file,
       btn('+', function () {
@@ -417,6 +504,8 @@ var screens = {
     ]));
     updateChat();
     list.scrollTop = list.scrollHeight;
+    setReply(view.reply);
+    if (view.jump) { var target = view.jump; view.jump = null; jump(target); }
   },
 
   rak: function () {
@@ -453,7 +542,9 @@ var screens = {
     qr.addData('fasend:2:' + S.me.id + ':' + encodeURIComponent(S.me.name));
     qr.make();
     app.appendChild(el('main', {}, [
+      el('div', {style: 'align-self:center'}, avatar(S.me)),
       el('div', {style: 'text-align:center;font-weight:800;font-size:20px'}, S.me.name),
+      el('div', {class: 'row', style: 'justify-content:center'}, [btn('Ubah nama', rename), btn('Ubah foto', choosePhoto)]),
       el('div', {class: 'qr'}, el('img', {src: qr.createDataURL(6, 8), alt: 'QR saya'})),
       el('div', {class: 'muted', style: 'text-align:center'}, 'Teman memindai kode ini untuk menambahkanmu.'),
       el('div', {class: 'row'}, ['Santai', 'Fokus', 'Tidur'].map(function (s) {
@@ -465,11 +556,46 @@ var screens = {
       })),
       btn('Rak (foto, video, file)', function () { go('rak'); }),
       btn('Nanti (pesan disimpan)', function () { go('nanti'); }),
+      btn('Notifikasi: ' + (S.notify ? 'Aktif' : 'Mati'), enableNotify),
       btn('Daftar blokir', function () { go('blokir'); }),
       btn('Keluar', function () { sheet([el('div', {}, 'Keluar dari akun ini?'), btn('Keluar', logout, 'primary'), btn('Batal', closeSheet)]); }),
       el('div', {class: 'muted', style: 'text-align:center'}, 'FASEND ' + VERSION + ' · ' + CREDIT)
     ]));
     app.appendChild(nav());
+  },
+
+  cari: function () {
+    var mine = renderNo, id = view.id, topic = view.topic, latest = 0;
+    var c = contact(id);
+    if (!c) { view = {name: 'chats'}; return render(); }
+    app.appendChild(header('Cari', btn('←', function () { go('chat', {id: id, topic: topic}); })));
+    var input = el('input', {type: 'text', placeholder: 'Cari di chat ' + c.name, maxlength: '100', 'aria-label': 'Kata yang dicari'});
+    var results = el('main');
+    var search = function () {
+      var q = input.value.trim(), ask = ++latest;
+      if (!q) return;
+      results.textContent = 'Mencari...';
+      // % _ \ dicari apa adanya; '*' dibaca server sebagai wildcard, jadi diganti satu karakter bebas
+      var pattern = '*' + q.replace(/[\\%_]/g, '\\$&').replace(/\*/g, '_') + '*';
+      api('GET', '/rest/v1/messages?select=*&or=(sender.eq.' + id + ',recipient.eq.' + id + ')&type=eq.text&body=ilike.' +
+        encodeURIComponent(pattern) + '&order=created_at.desc&limit=50').then(function (rows) {
+        if (mine !== renderNo || ask !== latest) return;
+        results.textContent = '';
+        var found = rows.map(toMsg).filter(function (m) { return S.hidden.indexOf(m.id) < 0; });
+        found.forEach(function (m) {
+          results.appendChild(el('button', {type: 'button', class: 'item', onclick: function () { go('chat', {id: id, topic: m.topic, jump: m.id}); }}, [
+            el('span', {class: 'grow'}, [m.text, el('br'), el('span', {class: 'muted'},
+              m.topic + ' · ' + new Date(m.at).toLocaleDateString('id-ID') + ' ' + time(m.at))])
+          ]));
+        });
+        if (!found.length) results.textContent = 'Tidak ditemukan.';
+        else if (rows.length === 50) results.appendChild(el('div', {class: 'muted'}, 'Hanya 50 hasil terbaru. Perjelas kata yang dicari.'));
+      }).catch(function (e) { if (mine === renderNo && ask === latest) results.textContent = errorText(e); });
+    };
+    input.onkeydown = function (e) { if (e.key === 'Enter') search(); };
+    app.appendChild(el('div', {class: 'row', style: 'padding:0 16px 8px'}, [input, btn('Cari', search, 'primary')]));
+    app.appendChild(results);
+    input.focus();
   },
 
   blokir: function () {
@@ -510,6 +636,90 @@ var screens = {
   }
 };
 
+// ---- balas pesan ----
+function findMsg(id) { return data.messages.filter(function (m) { return m.id === id; })[0]; }
+function setReply(m) {
+  var bar = document.getElementById('reply');
+  if (!bar) return;
+  view.reply = m || null;
+  var list = document.querySelector('#app main');
+  var atBottom = list.scrollHeight - list.scrollTop - list.clientHeight < 80;
+  bar.textContent = '';
+  bar.hidden = !m;
+  if (m) {
+    bar.appendChild(el('span', {class: 'grow muted'}, 'Membalas: ' + preview(m).slice(0, 80)));
+    bar.appendChild(btn('×', function () { setReply(null); }));
+  }
+  if (atBottom) list.scrollTop = list.scrollHeight;
+}
+function takeReply() { var m = view.reply; setReply(null); return m; }
+function withReply(row, m) { if (m) row.reply_to = m.id; return row; }
+function quote(m, mine) {
+  var box = el('div', {class: 'quote', onclick: function () { if (view.name === 'chat') jump(m.replyTo); }}, '...');
+  var fill = function (o) { box.textContent = S.hidden.indexOf(m.replyTo) >= 0 ? 'Pesan disembunyikan' : o ? preview(o).slice(0, 80) : 'Pesan dihapus'; };
+  var local = findMsg(m.replyTo);
+  if (local) fill(local);
+  else api('GET', '/rest/v1/messages?select=*&id=eq.' + m.replyTo).then(function (rows) { if (mine === renderNo) fill(rows[0] && toMsg(rows[0])); }).catch(function () {});
+  return box;
+}
+// lompat ke sebuah pesan; pesan lama dimuat per halaman sampai ketemu
+function jump(id) {
+  var mine = renderNo, chat = view.id;
+  var found = findMsg(id);
+  if (!found) {
+    if (!canLoadOlder(chat)) return toast('Pesan tidak ditemukan.');
+    var load = older.busy ? new Promise(function (ok) { setTimeout(ok, 200); }) : loadOlder(chat);
+    return load.then(function () { if (mine === renderNo) { updateChat(); jump(id); } }).catch(oops);
+  }
+  if (found.topic !== view.topic) return go('chat', {id: chat, topic: found.topic, jump: id});
+  var node = document.querySelector('[data-id="' + id + '"]');
+  if (!node) return;
+  node.scrollIntoView({block: 'center'});
+  node.classList.add('flash');
+  setTimeout(function () { node.classList.remove('flash'); }, 1500);
+}
+
+// ---- profil ----
+function avatar(person) {
+  var box = el('span', {class: 'av'}, initials(person.name)), path = person.avatar;
+  if (!path) return box;
+  avatars[path] = avatars[path] || fetchFile(path, 'avatars').then(function (blob) { return URL.createObjectURL(blob); });
+  avatars[path].then(function (url) { box.textContent = ''; box.appendChild(el('img', {src: url, alt: ''})); })
+    .catch(function () { delete avatars[path]; });
+  return box;
+}
+function updateProfile(change) {
+  return api('PATCH', '/rest/v1/profiles?id=eq.' + S.me.id, change).then(function () {
+    Object.assign(S.me, change); save(); closeSheet(); if (view.name === 'profil') render();
+  });
+}
+function rename() {
+  var name = el('input', {type: 'text', maxlength: '40', 'aria-label': 'Nama baru'});
+  name.value = S.me.name;
+  sheet([name, btn('Simpan', function () {
+    var n = name.value.trim();
+    if (n) updateProfile({name: n}).catch(oops);
+  }, 'primary'), btn('Batal', closeSheet)]);
+}
+function choosePhoto() {
+  var file = el('input', {type: 'file', accept: 'image/*', onchange: function () { if (file.files[0]) savePhoto(file.files[0]); }});
+  sheet([el('div', {}, 'Foto akan dipotong persegi.'), file, btn('Pilih foto', function () { file.click(); }, 'primary'), btn('Batal', closeSheet)]);
+}
+function savePhoto(f) {
+  var old = S.me.avatar, path = S.me.id + '/' + uid() + '.jpg';
+  toast('Mengunggah...');
+  createImageBitmap(f).then(function (img) {
+    var side = Math.min(img.width, img.height), c = el('canvas');
+    c.width = c.height = 256;
+    c.getContext('2d').drawImage(img, (img.width - side) / 2, (img.height - side) / 2, side, side, 0, 0, 256, 256);
+    return new Promise(function (ok) { c.toBlob(ok, 'image/jpeg', 0.85); });
+  }).then(function (blob) {
+    return api('POST', '/storage/v1/object/avatars/' + path, blob, {'Content-Type': 'image/jpeg'});
+  }).then(function () { return updateProfile({avatar: path}); }).then(function () {
+    if (old) api('DELETE', '/storage/v1/object/avatars/' + old).catch(function () {});
+  }).catch(oops);
+}
+
 // ---- pesan ----
 function post(row) {
   return api('POST', '/rest/v1/messages', row, {Prefer: 'return=representation'}).then(function (rows) {
@@ -525,20 +735,20 @@ function sendFile(f) {
   store(f, {type: type, fileName: f.name, size: f.size});
 }
 function store(blob, info) {
-  var to = view.id, topic = view.topic;
+  var to = view.id, topic = view.topic, reply = takeReply();
   var ext = (/\.[A-Za-z0-9]{1,8}$/.exec(info.fileName) || [''])[0];
   var path = S.me.id + '/' + to + '/' + uid() + ext;
   toast('Mengirim...');
   var sending = document.querySelector('.sheet');
   api('POST', '/storage/v1/object/media/' + path, blob, {'Content-Type': blob.type || 'application/octet-stream'}).then(function () {
     db('readwrite', function (s) { return s.put(blob, path); }).catch(function () {});
-    return post({recipient: to, topic: topic, type: info.type, file_path: path, file_name: info.fileName.slice(-200), file_size: blob.size});
+    return post(withReply({recipient: to, topic: topic, type: info.type, file_path: path, file_name: info.fileName.slice(-200), file_size: blob.size}, reply));
   }).then(function () { sending.remove(); }).catch(oops);
 }
-function fetchFile(path) {
+function fetchFile(path, bucket) {
   return db('readonly', function (s) { return s.get(path); }).then(function (cached) {
     if (cached) return cached;
-    return api('GET', '/storage/v1/object/authenticated/media/' + path.split('/').map(encodeURIComponent).join('/')).then(function (blob) {
+    return api('GET', '/storage/v1/object/authenticated/' + (bucket || 'media') + '/' + path.split('/').map(encodeURIComponent).join('/')).then(function (blob) {
       db('readwrite', function (s) { return s.put(blob, path); }).catch(function () {});
       return blob;
     });
@@ -578,6 +788,7 @@ function bubble(m, mine) {
   }
   var saved = function () { return S.later.indexOf(m.id) >= 0; };
   var star = el('span', {}, saved() ? '★' : '');
+  var tick = el('span', {}, m.mine && ticks ? (read[m.id] ? '✓✓ Dibaca' : '✓') : '');
   var remove = function () {
     sheet([el('div', {}, m.mine ? 'Hapus pesan ini untuk berdua?' : 'Sembunyikan pesan ini di HP kamu?'), btn('Hapus', function () {
       closeSheet();
@@ -594,6 +805,7 @@ function bubble(m, mine) {
   var menu = function (e) {
     e.preventDefault();
     sheet([
+      view.name === 'chat' ? btn('Balas', function () { closeSheet(); setReply(m); document.querySelector('#composer input[type=text]').focus(); }) : null,
       btn(saved() ? 'Batal simpan' : 'Simpan untuk nanti', function () {
         toggleLater(m); closeSheet();
         if (view.name === 'chat') star.textContent = saved() ? '★' : ''; else render();
@@ -603,7 +815,8 @@ function bubble(m, mine) {
       btn('Tutup', closeSheet)
     ].filter(Boolean));
   };
-  var box = el('div', {class: m.mine ? 'msg' : 'msg in', oncontextmenu: menu}, [body, el('div', {class: 'meta'}, [star, time(m.at)])]);
+  var box = el('div', {class: m.mine ? 'msg' : 'msg in', oncontextmenu: menu}, [m.replyTo ? quote(m, mine) : null, body, el('div', {class: 'meta'}, [star, time(m.at), tick])]);
+  box.tick = tick;
   if (/iP(hone|ad|od)/.test(navigator.userAgent)) { // Safari iOS tidak memicu contextmenu
     var hold, stop = function () { clearTimeout(hold); };
     box.addEventListener('touchstart', function (e) { hold = setTimeout(function () { menu(e); }, 500); }, {passive: true});

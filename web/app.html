@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src blob: data:; connect-src https://znvpmfridqgygppncxxb.supabase.co; media-src blob: mediastream:">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; worker-src 'self'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src blob: data:; connect-src https://znvpmfridqgygppncxxb.supabase.co; media-src blob: mediastream:">
 <style>
 *{box-sizing:border-box}
 html,body{margin:0;height:100%;background:#09090F;color:#F5F4FA;font:15px system-ui,sans-serif}
@@ -25,6 +25,14 @@ nav button.sel{background:rgba(255,255,255,.12);color:#F5F4FA}
 .item{display:flex;gap:12px;align-items:center;padding:12px;border-radius:20px;background:rgba(255,255,255,.05);text-align:left;width:100%}
 .av{width:48px;height:48px;border-radius:50%;background:#2B2350;display:flex;align-items:center;justify-content:center;font-weight:800;flex-shrink:0}
 .grow{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.badge{min-width:22px;height:22px;padding:0 6px;border-radius:11px;background:#B69CFF;color:#0B0B14;font-size:12px;font-weight:800;display:flex;align-items:center;justify-content:center;flex-shrink:0}
+.av{overflow:hidden}
+.av img{width:100%;height:100%;object-fit:cover}
+.quote{border-left:3px solid currentColor;padding-left:8px;margin-bottom:6px;font-size:13px;opacity:.75;cursor:pointer}
+.flash{outline:3px solid #F5F4FA}
+#reply{display:flex;gap:8px;align-items:center;padding:6px 12px 0}
+#reply[hidden]{display:none}
+#reply .grow{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .muted{color:#A7A4BD;font-size:13px;font-weight:400}
 .msg{-webkit-user-select:none;user-select:none;-webkit-touch-callout:none;align-self:flex-end;max-width:82%;padding:10px 12px;border-radius:20px 6px 20px 20px;background:linear-gradient(135deg,#B69CFF,#7DE2FF);color:#0B0B14;overflow-wrap:anywhere}
 .msg.in{align-self:flex-start;border-radius:6px 20px 20px 20px;background:#24222F;color:#F5F4FA}
